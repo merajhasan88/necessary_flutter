@@ -5,10 +5,14 @@
 #
 # example-ios-left-out: the same, built with NECESSARY_LOCATION=0 and
 # NECESSARY_BIOMETRICS=0, then read: it fails if any of the app's binaries
-# links Core Location or names the location permission's request, and lists
-# what links LocalAuthentication (passcode step-up and flutter_secure_storage
-# use it). It first has CocoaPods read the podspec with the variables unset
-# and with both at 0, and fails unless each defines what it should.
+# links Core Location, takes a symbol from it, or names the location
+# permission's request, and lists what links LocalAuthentication (passcode
+# step-up and flutter_secure_storage use it) and Swift's Core Location overlay
+# (weak-linked by the SDK from Xcode 27, with nothing taken from it). It first
+# has CocoaPods read the podspec with the variables unset and with both at 0,
+# and fails unless each defines what it should. Its findings, with the Flutter
+# and Xcode versions and the compiler's flags, go to left-out-report.txt, an
+# artifact like the build's log, so that a failed build says why.
 #
 # example-ios-testflight: a build signed for the App Store and uploaded to App
 # Store Connect for TestFlight's internal testers only, so it never goes to
@@ -144,8 +148,17 @@ workflows:
           while IFS= read -r binary; do
             file "$binary" | grep -c "Mach-O" > /dev/null || continue
             name="${binary#$APP/}"
-            if otool -L "$binary" | grep -c "CoreLocation" > /dev/null; then
+            # Core Location itself, or anything bound from it. Swift's overlay,
+            # libswiftCoreLocation, weak-linked with no symbol taken from it, is the
+            # SDK's: from Xcode 27 the app's own code pulls it in through UIKit.
+            if otool -L "$binary" | grep -c "CoreLocation.framework" > /dev/null; then
               echo "LINKS CORE LOCATION: $name" >> "$REPORT"; failed=1
+            fi
+            if nm -m -u "$binary" 2>/dev/null | grep -c "(from CoreLocation)" > /dev/null; then
+              echo "USES CORE LOCATION: $name" >> "$REPORT"; failed=1
+            fi
+            if otool -L "$binary" | grep -c "libswiftCoreLocation" > /dev/null; then
+              echo "weak-links Swift's Core Location overlay, as the SDK does: $name" >> "$REPORT"
             fi
             if strings -a "$binary" | grep -c -e "requestWhenInUseAuthorization" -e "locationManagerDidChangeAuthorization" > /dev/null; then
               echo "NAMES THE LOCATION PERMISSION: $name" >> "$REPORT"; failed=1

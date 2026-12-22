@@ -4,8 +4,9 @@
 #
 # Each build route Flutter offers, CocoaPods and Swift Package Manager, with
 # the build switches unset and with both at 0. A build with the switches unset
-# must link Core Location; one with both at 0 must not, nor name the location
-# permission's request. LocalAuthentication is listed, not judged: passcode
+# must link Core Location; one with both at 0 must not link it or take a symbol
+# from it, nor name the location permission's request. Swift's Core Location
+# overlay, weak-linked with nothing taken from it, is the SDK's (Xcode 27). LocalAuthentication is listed, not judged: passcode
 # step-up and flutter_secure_storage use it in every build.
 #
 # One job builds all four, one after another, each from a fresh copy of the
@@ -87,8 +88,17 @@ jobs:
           while IFS= read -r binary; do
             file "$binary" | grep -c "Mach-O" > /dev/null || continue
             name="${binary#$APP/}"
-            if otool -L "$binary" | grep -c "CoreLocation" > /dev/null; then
+            # Core Location itself, or anything bound from it. Swift's overlay,
+            # libswiftCoreLocation, weak-linked with no symbol taken from it, is the
+            # SDK's: from Xcode 27 the app's own code pulls it in through UIKit.
+            if otool -L "$binary" | grep -c "CoreLocation.framework" > /dev/null; then
               found="$found links Core Location: $name;"; linked=1
+            fi
+            if nm -m -u "$binary" 2>/dev/null | grep -c "(from CoreLocation)" > /dev/null; then
+              found="$found uses Core Location: $name;"; linked=1
+            fi
+            if otool -L "$binary" | grep -c "libswiftCoreLocation" > /dev/null; then
+              found="$found weak-links Swift's Core Location overlay: $name;"
             fi
             if strings -a "$binary" | grep -c -e "requestWhenInUseAuthorization" -e "locationManagerDidChangeAuthorization" > /dev/null; then
               found="$found names the location permission: $name;"; named=1
