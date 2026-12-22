@@ -8,11 +8,11 @@
 # permission's request. LocalAuthentication is listed, not judged: passcode
 # step-up and flutter_secure_storage use it in every build.
 #
-# How the switches reach the plugin under Swift Package Manager is being
-# measured: the variables themselves (env), the same in the login session
-# (launchctl), and Flutter's FLUTTER_XCODE_ build setting (build-setting). The
-# last two are experiments, allowed to fail. Each job writes what it found as
-# annotations, which the run's page shows.
+# Each job writes what it found as annotations, which the run's page shows:
+# the Flutter and Xcode versions, the route taken, how many compiler lines were
+# given NECESSARY_NO_LOCATION, and what the binaries link. The podspec is read
+# in the CocoaPods job with the switches unset: four Macs, not five, while
+# GitHub's are scarce.
 name: iOS build
 
 on:
@@ -25,13 +25,23 @@ permissions:
   contents: read
 
 jobs:
-  podspec:
-    name: podspec read with and without the switches
+  example:
+    name: example (${{ matrix.route }}, switches ${{ matrix.switches }})
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [cocoapods, swiftpm]
+        switches: [unset, both-0]
+    env:
+      NECESSARY_LOCATION: ${{ matrix.switches == 'both-0' && '0' || '' }}
+      NECESSARY_BIOMETRICS: ${{ matrix.switches == 'both-0' && '0' || '' }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Read the podspec
+      - uses: actions/checkout@v5
+
+      - name: Read the podspec with and without the switches
+        if: matrix.route == 'cocoapods' && matrix.switches == 'unset'
         run: |
           set -e
           read_conditions() {
@@ -42,37 +52,6 @@ jobs:
           echo "::notice title=podspec::unset gives '$unset_both'; both at 0 gives '$both_off'"
           test "$unset_both" = '$(inherited)'
           test "$both_off" = '$(inherited) NECESSARY_NO_LOCATION NECESSARY_NO_BIOMETRICS'
-      - name: Read Package.swift with plain SwiftPM
-        run: |
-          set -e
-          defines() {
-            swift package dump-package --package-path ios/necessary 2>/dev/null | python3 -c 'import json, sys; print(" ".join(s["kind"]["define"]["_0"] for t in json.load(sys.stdin)["targets"] for s in t.get("settings", []) if "define" in s["kind"]))'
-          }
-          unset_both=$(unset NECESSARY_LOCATION NECESSARY_BIOMETRICS; defines || echo "(could not resolve)")
-          both_off=$(export NECESSARY_LOCATION=0 NECESSARY_BIOMETRICS=0; defines || echo "(could not resolve)")
-          echo "::notice title=Package.swift, swift package::unset defines '$unset_both'; both at 0 defines '$both_off'"
-
-  example:
-    name: example (${{ matrix.route }}, switches ${{ matrix.switches }}, ${{ matrix.delivery }})
-    runs-on: macos-latest
-    timeout-minutes: 45
-    continue-on-error: ${{ matrix.experiment }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { route: cocoapods, switches: unset,  delivery: none,          experiment: false }
-          - { route: cocoapods, switches: both-0, delivery: env,           experiment: false }
-          - { route: swiftpm,   switches: unset,  delivery: none,          experiment: false }
-          - { route: swiftpm,   switches: both-0, delivery: env,           experiment: false }
-          - { route: swiftpm,   switches: both-0, delivery: launchctl,     experiment: true }
-          - { route: swiftpm,   switches: both-0, delivery: build-setting, experiment: true }
-    env:
-      NECESSARY_LOCATION: ${{ (matrix.delivery == 'env' || matrix.delivery == 'launchctl') && '0' || '' }}
-      NECESSARY_BIOMETRICS: ${{ (matrix.delivery == 'env' || matrix.delivery == 'launchctl') && '0' || '' }}
-      FLUTTER_XCODE_SWIFT_ACTIVE_COMPILATION_CONDITIONS: ${{ matrix.delivery == 'build-setting' && '$(inherited) NECESSARY_NO_LOCATION NECESSARY_NO_BIOMETRICS' || '' }}
-    steps:
-      - uses: actions/checkout@v4
 
       - uses: subosito/flutter-action@v2
         with:
@@ -86,20 +65,12 @@ jobs:
           else
             flutter config --no-enable-swift-package-manager
           fi
-          if [ "${{ matrix.delivery }}" = launchctl ]; then
-            launchctl setenv NECESSARY_LOCATION 0
-            launchctl setenv NECESSARY_BIOMETRICS 0
-          fi
-          if [ -z "$FLUTTER_XCODE_SWIFT_ACTIVE_COMPILATION_CONDITIONS" ]; then
-            unset FLUTTER_XCODE_SWIFT_ACTIVE_COMPILATION_CONDITIONS
-          fi
           echo "::notice title=Flutter and Xcode::$(flutter --version | head -n 1); $(xcodebuild -version | tr '\n' ' ')"
 
       - name: Build iOS without code signing
         working-directory: example
         run: |
           set -e
-          [ -n "$FLUTTER_XCODE_SWIFT_ACTIVE_COMPILATION_CONDITIONS" ] || unset FLUTTER_XCODE_SWIFT_ACTIVE_COMPILATION_CONDITIONS
           flutter pub get
           if ! flutter build ios --release --no-codesign -v > ../build.log 2>&1; then
             tail -n 60 ../build.log
