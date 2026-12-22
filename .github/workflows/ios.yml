@@ -10,8 +10,10 @@
 # step-up and flutter_secure_storage use it in every build.
 #
 # One job builds all four, one after another, each from a fresh copy of the
-# repository with Xcode's and SwiftPM's caches emptied: GitHub's macOS runners
-# are scarce, and jobs left waiting for one are cancelled. Each build writes what
+# repository with Xcode's and SwiftPM's caches emptied, on GitHub's Intel macOS
+# runner (macos-15-intel, offered until autumn 2027): its Apple silicon runners
+# were too scarce, and a job left waiting for one is cancelled. The app is built
+# for iPhones (arm64) either way. Each build writes what
 # it found as an annotation, which the run's page shows: the route taken, how
 # many compiler lines were given NECESSARY_NO_LOCATION, and what the binaries
 # link.
@@ -29,7 +31,7 @@ permissions:
 jobs:
   example:
     name: example, both routes, switches unset and at 0
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
