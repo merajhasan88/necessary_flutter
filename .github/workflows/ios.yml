@@ -3,11 +3,16 @@
 # built in). Codemagic (codemagic.yaml) builds the installable ones.
 #
 # Each build route Flutter offers, CocoaPods and Swift Package Manager, with
-# the build switches unset and with NECESSARY_LOCATION=0 and
-# NECESSARY_BIOMETRICS=0. A build with the switches unset must link Core
-# Location; one with both at 0 must not, nor name the location permission's
-# request. LocalAuthentication is listed, not judged: passcode step-up and
-# flutter_secure_storage use it in every build.
+# the build switches unset and with both at 0. A build with the switches unset
+# must link Core Location; one with both at 0 must not, nor name the location
+# permission's request. LocalAuthentication is listed, not judged: passcode
+# step-up and flutter_secure_storage use it in every build.
+#
+# How the switches reach the plugin under Swift Package Manager is being
+# measured: the variables themselves (env), the same in the login session
+# (launchctl), and Flutter's FLUTTER_XCODE_ build setting (build-setting). The
+# last two are experiments, allowed to fail. Each job writes what it found as
+# annotations, which the run's page shows.
 name: iOS build
 
 on:
@@ -34,23 +39,38 @@ jobs:
           }
           unset_both=$(unset NECESSARY_LOCATION NECESSARY_BIOMETRICS; read_conditions)
           both_off=$(export NECESSARY_LOCATION=0 NECESSARY_BIOMETRICS=0; read_conditions)
-          echo "unset:     $unset_both"
-          echo "both at 0: $both_off"
+          echo "::notice title=podspec::unset gives '$unset_both'; both at 0 gives '$both_off'"
           test "$unset_both" = '$(inherited)'
           test "$both_off" = '$(inherited) NECESSARY_NO_LOCATION NECESSARY_NO_BIOMETRICS'
+      - name: Read Package.swift with plain SwiftPM
+        run: |
+          set -e
+          defines() {
+            swift package dump-package --package-path ios/necessary 2>/dev/null | python3 -c 'import json, sys; print(" ".join(s["kind"]["define"]["_0"] for t in json.load(sys.stdin)["targets"] for s in t.get("settings", []) if "define" in s["kind"]))'
+          }
+          unset_both=$(unset NECESSARY_LOCATION NECESSARY_BIOMETRICS; defines || echo "(could not resolve)")
+          both_off=$(export NECESSARY_LOCATION=0 NECESSARY_BIOMETRICS=0; defines || echo "(could not resolve)")
+          echo "::notice title=Package.swift, swift package::unset defines '$unset_both'; both at 0 defines '$both_off'"
 
   example:
-    name: example (${{ matrix.route }}, switches ${{ matrix.switches }})
+    name: example (${{ matrix.route }}, switches ${{ matrix.switches }}, ${{ matrix.delivery }})
     runs-on: macos-latest
     timeout-minutes: 45
+    continue-on-error: ${{ matrix.experiment }}
     strategy:
       fail-fast: false
       matrix:
-        route: [cocoapods, swiftpm]
-        switches: [unset, both-0]
+        include:
+          - { route: cocoapods, switches: unset,  delivery: none,          experiment: false }
+          - { route: cocoapods, switches: both-0, delivery: env,           experiment: false }
+          - { route: swiftpm,   switches: unset,  delivery: none,          experiment: false }
+          - { route: swiftpm,   switches: both-0, delivery: env,           experiment: false }
+          - { route: swiftpm,   switches: both-0, delivery: launchctl,     experiment: true }
+          - { route: swiftpm,   switches: both-0, delivery: build-setting, experiment: true }
     env:
-      NECESSARY_LOCATION: ${{ matrix.switches == 'both-0' && '0' || '' }}
-      NECESSARY_BIOMETRICS: ${{ matrix.switches == 'both-0' && '0' || '' }}
+      NECESSARY_LOCATION: ${{ (matrix.delivery == 'env' || matrix.delivery == 'launchctl') && '0' || '' }}
+      NECESSARY_BIOMETRICS: ${{ (matrix.delivery == 'env' || matrix.delivery == 'launchctl') && '0' || '' }}
+      FLUTTER_XCODE_SWIFT_ACTIVE_COMPILATION_CONDITIONS: ${{ matrix.delivery == 'build-setting' && '$(inherited) NECESSARY_NO_LOCATION NECESSARY_NO_BIOMETRICS' || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -66,45 +86,63 @@ jobs:
           else
             flutter config --no-enable-swift-package-manager
           fi
+          if [ "${{ matrix.delivery }}" = launchctl ]; then
+            launchctl setenv NECESSARY_LOCATION 0
+            launchctl setenv NECESSARY_BIOMETRICS 0
+          fi
+          if [ -z "$FLUTTER_XCODE_SWIFT_ACTIVE_COMPILATION_CONDITIONS" ]; then
+            unset FLUTTER_XCODE_SWIFT_ACTIVE_COMPILATION_CONDITIONS
+          fi
+          echo "::notice title=Flutter and Xcode::$(flutter --version | head -n 1); $(xcodebuild -version | tr '\n' ' ')"
 
       - name: Build iOS without code signing
         working-directory: example
         run: |
           set -e
-          echo "NECESSARY_LOCATION='$NECESSARY_LOCATION' NECESSARY_BIOMETRICS='$NECESSARY_BIOMETRICS'"
+          [ -n "$FLUTTER_XCODE_SWIFT_ACTIVE_COMPILATION_CONDITIONS" ] || unset FLUTTER_XCODE_SWIFT_ACTIVE_COMPILATION_CONDITIONS
           flutter pub get
-          flutter build ios --release --no-codesign
+          if ! flutter build ios --release --no-codesign -v > ../build.log 2>&1; then
+            tail -n 60 ../build.log
+            echo "::error title=Build::flutter build ios failed (the last lines are in the step's log)"
+            exit 1
+          fi
+          passed=$(grep -c -e '-DNECESSARY_NO_LOCATION' -e '-D NECESSARY_NO_LOCATION' ../build.log || true)
+          echo "::notice title=Compiler flags::swiftc lines given NECESSARY_NO_LOCATION: $passed"
 
       - name: Check the plugin took the route asked for
         working-directory: example
         run: |
-          if grep -q "necessary" ios/Podfile.lock 2>/dev/null; then built=cocoapods; else built=swiftpm; fi
-          echo "necessary built with: $built"
+          if grep -c "necessary" ios/Podfile.lock > /dev/null 2>&1; then built=cocoapods; else built=swiftpm; fi
+          echo "::notice title=Route::necessary built with $built"
           test "$built" = "${{ matrix.route }}"
 
       - name: Read what the app links and names
         run: |
           APP="example/build/ios/iphoneos/Runner.app"
-          test -d "$APP" || { echo "Runner.app not found at $APP"; exit 1; }
+          test -d "$APP" || { echo "::error::Runner.app not found at $APP"; exit 1; }
           # grep -c reads to the end: GitHub runs this with pipefail, and grep -q
           # stopping early would fail the pipe on a match.
           find "$APP" -type f \( -name Runner -o -path "*.framework/*" \) ! -path "*/flutter_assets/*" > binaries.txt
-          linked=0; named=0
+          linked=0; named=0; found=""
           while IFS= read -r binary; do
             file "$binary" | grep -c "Mach-O" > /dev/null || continue
             name="${binary#$APP/}"
             if otool -L "$binary" | grep -c "CoreLocation" > /dev/null; then
-              echo "links Core Location: $name"; linked=1
+              found="$found links Core Location: $name;"; linked=1
             fi
             if strings -a "$binary" | grep -c -e "requestWhenInUseAuthorization" -e "locationManagerDidChangeAuthorization" > /dev/null; then
-              echo "names the location permission: $name"; named=1
+              found="$found names the location permission: $name;"; named=1
             fi
             if otool -L "$binary" | grep -c "LocalAuthentication" > /dev/null; then
-              echo "links LocalAuthentication: $name"
+              found="$found links LocalAuthentication: $name;"
+            fi
+            if strings -a "$binary" | grep -c "NECESSARY_BIOMETRICS=0" > /dev/null; then
+              found="$found built with NECESSARY_NO_BIOMETRICS: $name;"
             fi
           done < binaries.txt
+          echo "::notice title=Binaries::${found:- nothing of the above}"
           if [ "${{ matrix.switches }}" = both-0 ]; then
-            test "$linked$named" = 00 && echo "No Core Location and no location permission request: as built with NECESSARY_LOCATION=0."
+            test "$linked$named" = 00 || { echo "::error title=Switches::Core Location is still in the app"; exit 1; }
           else
-            test "$linked$named" = 11 && echo "Core Location linked and the request named: as built with the switches unset."
+            test "$linked$named" = 11 || { echo "::error title=Switches::Core Location missing from a build with the switches unset"; exit 1; }
           fi
