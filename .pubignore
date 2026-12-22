@@ -43,3 +43,6 @@ backend/
 
 # Codemagic builds the example from the repository
 codemagic.yaml
+
+# GitHub Actions builds the example from the repository
+.github/

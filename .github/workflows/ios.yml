@@ -1,0 +1,110 @@
+# iOS builds of the example app, unsigned, on GitHub's macOS runners: a check
+# that the plugin compiles and links, not an app to install (no backend is
+# built in). Codemagic (codemagic.yaml) builds the installable ones.
+#
+# Each build route Flutter offers, CocoaPods and Swift Package Manager, with
+# the build switches unset and with NECESSARY_LOCATION=0 and
+# NECESSARY_BIOMETRICS=0. A build with the switches unset must link Core
+# Location; one with both at 0 must not, nor name the location permission's
+# request. LocalAuthentication is listed, not judged: passcode step-up and
+# flutter_secure_storage use it in every build.
+name: iOS build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  podspec:
+    name: podspec read with and without the switches
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the podspec
+        run: |
+          set -e
+          read_conditions() {
+            pod ipc spec ios/necessary.podspec | python3 -c 'import json, sys; print(json.load(sys.stdin)["pod_target_xcconfig"]["SWIFT_ACTIVE_COMPILATION_CONDITIONS"])'
+          }
+          unset_both=$(unset NECESSARY_LOCATION NECESSARY_BIOMETRICS; read_conditions)
+          both_off=$(export NECESSARY_LOCATION=0 NECESSARY_BIOMETRICS=0; read_conditions)
+          echo "unset:     $unset_both"
+          echo "both at 0: $both_off"
+          test "$unset_both" = '$(inherited)'
+          test "$both_off" = '$(inherited) NECESSARY_NO_LOCATION NECESSARY_NO_BIOMETRICS'
+
+  example:
+    name: example (${{ matrix.route }}, switches ${{ matrix.switches }})
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [cocoapods, swiftpm]
+        switches: [unset, both-0]
+    env:
+      NECESSARY_LOCATION: ${{ matrix.switches == 'both-0' && '0' || '' }}
+      NECESSARY_BIOMETRICS: ${{ matrix.switches == 'both-0' && '0' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Choose the build route
+        run: |
+          if [ "${{ matrix.route }}" = swiftpm ]; then
+            flutter config --enable-swift-package-manager
+          else
+            flutter config --no-enable-swift-package-manager
+          fi
+
+      - name: Build iOS without code signing
+        working-directory: example
+        run: |
+          set -e
+          echo "NECESSARY_LOCATION='$NECESSARY_LOCATION' NECESSARY_BIOMETRICS='$NECESSARY_BIOMETRICS'"
+          flutter pub get
+          flutter build ios --release --no-codesign
+
+      - name: Check the plugin took the route asked for
+        working-directory: example
+        run: |
+          if grep -q "necessary" ios/Podfile.lock 2>/dev/null; then built=cocoapods; else built=swiftpm; fi
+          echo "necessary built with: $built"
+          test "$built" = "${{ matrix.route }}"
+
+      - name: Read what the app links and names
+        run: |
+          APP="example/build/ios/iphoneos/Runner.app"
+          test -d "$APP" || { echo "Runner.app not found at $APP"; exit 1; }
+          # grep -c reads to the end: GitHub runs this with pipefail, and grep -q
+          # stopping early would fail the pipe on a match.
+          find "$APP" -type f \( -name Runner -o -path "*.framework/*" \) ! -path "*/flutter_assets/*" > binaries.txt
+          linked=0; named=0
+          while IFS= read -r binary; do
+            file "$binary" | grep -c "Mach-O" > /dev/null || continue
+            name="${binary#$APP/}"
+            if otool -L "$binary" | grep -c "CoreLocation" > /dev/null; then
+              echo "links Core Location: $name"; linked=1
+            fi
+            if strings -a "$binary" | grep -c -e "requestWhenInUseAuthorization" -e "locationManagerDidChangeAuthorization" > /dev/null; then
+              echo "names the location permission: $name"; named=1
+            fi
+            if otool -L "$binary" | grep -c "LocalAuthentication" > /dev/null; then
+              echo "links LocalAuthentication: $name"
+            fi
+          done < binaries.txt
+          if [ "${{ matrix.switches }}" = both-0 ]; then
+            test "$linked$named" = 00 && echo "No Core Location and no location permission request: as built with NECESSARY_LOCATION=0."
+          else
+            test "$linked$named" = 11 && echo "Core Location linked and the request named: as built with the switches unset."
+          fi
