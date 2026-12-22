@@ -8,11 +8,12 @@
 # permission's request. LocalAuthentication is listed, not judged: passcode
 # step-up and flutter_secure_storage use it in every build.
 #
-# Each job writes what it found as annotations, which the run's page shows:
-# the Flutter and Xcode versions, the route taken, how many compiler lines were
-# given NECESSARY_NO_LOCATION, and what the binaries link. The podspec is read
-# in the CocoaPods job with the switches unset: four Macs, not five, while
-# GitHub's are scarce.
+# One job builds all four, one after another, each from a fresh copy of the
+# repository with Xcode's and SwiftPM's caches emptied: GitHub's macOS runners
+# are scarce, and jobs left waiting for one are cancelled. Each build writes what
+# it found as an annotation, which the run's page shows: the route taken, how
+# many compiler lines were given NECESSARY_NO_LOCATION, and what the binaries
+# link.
 name: iOS build
 
 on:
@@ -26,24 +27,21 @@ permissions:
 
 jobs:
   example:
-    name: example (${{ matrix.route }}, switches ${{ matrix.switches }})
+    name: example, both routes, switches unset and at 0
     runs-on: macos-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        route: [cocoapods, swiftpm]
-        switches: [unset, both-0]
-    env:
-      NECESSARY_LOCATION: ${{ matrix.switches == 'both-0' && '0' || '' }}
-      NECESSARY_BIOMETRICS: ${{ matrix.switches == 'both-0' && '0' || '' }}
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
 
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
       - name: Read the podspec with and without the switches
-        if: matrix.route == 'cocoapods' && matrix.switches == 'unset'
         run: |
           set -e
+          echo "::notice title=Flutter and Xcode::$(flutter --version | head -n 1); $(xcodebuild -version | tr '\n' ' ')"
           read_conditions() {
             pod ipc spec ios/necessary.podspec | python3 -c 'import json, sys; print(json.load(sys.stdin)["pod_target_xcconfig"]["SWIFT_ACTIVE_COMPILATION_CONDITIONS"])'
           }
@@ -53,47 +51,38 @@ jobs:
           test "$unset_both" = '$(inherited)'
           test "$both_off" = '$(inherited) NECESSARY_NO_LOCATION NECESSARY_NO_BIOMETRICS'
 
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-
-      - name: Choose the build route
+      - name: Write the build-and-read script
         run: |
-          if [ "${{ matrix.route }}" = swiftpm ]; then
-            flutter config --enable-swift-package-manager
+          cat > "$RUNNER_TEMP/build_one.sh" <<'SCRIPT'
+          set -eo pipefail
+          route="$1"; switches="$2"; label="$route, switches $switches"
+          dir="$RUNNER_TEMP/build-$route-$switches"
+          rm -rf "$dir" && mkdir -p "$dir"
+          tar -cf - --exclude ./.git . | tar -xf - -C "$dir"
+          rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Caches/org.swift.swiftpm"
+          if [ "$route" = swiftpm ]; then
+            flutter config --enable-swift-package-manager > /dev/null
           else
-            flutter config --no-enable-swift-package-manager
+            flutter config --no-enable-swift-package-manager > /dev/null
           fi
-          echo "::notice title=Flutter and Xcode::$(flutter --version | head -n 1); $(xcodebuild -version | tr '\n' ' ')"
-
-      - name: Build iOS without code signing
-        working-directory: example
-        run: |
-          set -e
-          flutter pub get
-          if ! flutter build ios --release --no-codesign -v > ../build.log 2>&1; then
-            tail -n 60 ../build.log
-            echo "::error title=Build::flutter build ios failed (the last lines are in the step's log)"
+          if [ "$switches" = both-0 ]; then
+            export NECESSARY_LOCATION=0 NECESSARY_BIOMETRICS=0
+          else
+            unset NECESSARY_LOCATION NECESSARY_BIOMETRICS
+          fi
+          cd "$dir/example"
+          flutter pub get > /dev/null
+          if ! flutter build ios --release --no-codesign -v > "$dir/build.log" 2>&1; then
+            tail -n 60 "$dir/build.log"
+            echo "::error title=$label::flutter build ios failed (the last lines are in the step's log)"
             exit 1
           fi
-          passed=$(grep -c -e '-DNECESSARY_NO_LOCATION' -e '-D NECESSARY_NO_LOCATION' ../build.log || true)
-          echo "::notice title=Compiler flags::swiftc lines given NECESSARY_NO_LOCATION: $passed"
-
-      - name: Check the plugin took the route asked for
-        working-directory: example
-        run: |
+          given=$(grep -c -e '-DNECESSARY_NO_LOCATION' -e '-D NECESSARY_NO_LOCATION' "$dir/build.log" || true)
           if grep -c "necessary" ios/Podfile.lock > /dev/null 2>&1; then built=cocoapods; else built=swiftpm; fi
-          echo "::notice title=Route::necessary built with $built"
-          test "$built" = "${{ matrix.route }}"
-
-      - name: Read what the app links and names
-        run: |
-          APP="example/build/ios/iphoneos/Runner.app"
-          test -d "$APP" || { echo "::error::Runner.app not found at $APP"; exit 1; }
-          # grep -c reads to the end: GitHub runs this with pipefail, and grep -q
-          # stopping early would fail the pipe on a match.
-          find "$APP" -type f \( -name Runner -o -path "*.framework/*" \) ! -path "*/flutter_assets/*" > binaries.txt
+          # grep -c reads to the end: with pipefail, grep -q stopping early would
+          # fail the pipe on a match.
+          APP="build/ios/iphoneos/Runner.app"
+          find "$APP" -type f \( -name Runner -o -path "*.framework/*" \) ! -path "*/flutter_assets/*" > "$dir/binaries.txt"
           linked=0; named=0; found=""
           while IFS= read -r binary; do
             file "$binary" | grep -c "Mach-O" > /dev/null || continue
@@ -110,10 +99,28 @@ jobs:
             if strings -a "$binary" | grep -c "NECESSARY_BIOMETRICS=0" > /dev/null; then
               found="$found built with NECESSARY_NO_BIOMETRICS: $name;"
             fi
-          done < binaries.txt
-          echo "::notice title=Binaries::${found:- nothing of the above}"
-          if [ "${{ matrix.switches }}" = both-0 ]; then
-            test "$linked$named" = 00 || { echo "::error title=Switches::Core Location is still in the app"; exit 1; }
+          done < "$dir/binaries.txt"
+          echo "::notice title=$label::built with $built; compiler lines given NECESSARY_NO_LOCATION: $given;${found:- nothing linked of the above}"
+          test "$built" = "$route" || { echo "::error title=$label::built with $built, not $route"; exit 1; }
+          if [ "$switches" = both-0 ]; then
+            test "$linked$named" = 00 || { echo "::error title=$label::Core Location is still in the app"; exit 1; }
           else
-            test "$linked$named" = 11 || { echo "::error title=Switches::Core Location missing from a build with the switches unset"; exit 1; }
+            test "$linked$named" = 11 || { echo "::error title=$label::Core Location missing from a build with the switches unset"; exit 1; }
           fi
+          SCRIPT
+
+      - name: "Build: Swift Package Manager, switches at 0"
+        if: ${{ !cancelled() }}
+        run: bash "$RUNNER_TEMP/build_one.sh" swiftpm both-0
+
+      - name: "Build: CocoaPods, switches at 0"
+        if: ${{ !cancelled() }}
+        run: bash "$RUNNER_TEMP/build_one.sh" cocoapods both-0
+
+      - name: "Build: Swift Package Manager, switches unset"
+        if: ${{ !cancelled() }}
+        run: bash "$RUNNER_TEMP/build_one.sh" swiftpm unset
+
+      - name: "Build: CocoaPods, switches unset"
+        if: ${{ !cancelled() }}
+        run: bash "$RUNNER_TEMP/build_one.sh" cocoapods unset
