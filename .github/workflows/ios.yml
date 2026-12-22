@@ -58,7 +58,8 @@ jobs:
         run: |
           cat > "$RUNNER_TEMP/build_one.sh" <<'SCRIPT'
           set -eo pipefail
-          route="$1"; switches="$2"; label="$route, switches $switches"
+          # No comma in the label: an annotation's title ends at one.
+          route="$1"; switches="$2"; label="$route with switches $switches"
           dir="$RUNNER_TEMP/build-$route-$switches"
           rm -rf "$dir" && mkdir -p "$dir"
           tar -cf - --exclude ./.git . | tar -xf - -C "$dir"
