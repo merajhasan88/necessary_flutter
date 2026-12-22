@@ -90,13 +90,20 @@ workflows:
       - name: Read the podspec with and without the variables
         script: |
           set -e
+          REPORT="$CM_BUILD_DIR/left-out-report.txt"
+          {
+            echo "$(flutter --version | head -n 1)"
+            echo "$(xcodebuild -version | tr '\n' ' ')"
+            echo "NECESSARY_LOCATION='${NECESSARY_LOCATION-unset}' NECESSARY_BIOMETRICS='${NECESSARY_BIOMETRICS-unset}'"
+          } > "$REPORT"
           read_conditions() {
             pod ipc spec ios/necessary.podspec | python3 -c 'import json, sys; print(json.load(sys.stdin)["pod_target_xcconfig"]["SWIFT_ACTIVE_COMPILATION_CONDITIONS"])'
           }
           unset_both=$(unset NECESSARY_LOCATION NECESSARY_BIOMETRICS; read_conditions)
           both_off=$(export NECESSARY_LOCATION=0 NECESSARY_BIOMETRICS=0; read_conditions)
-          echo "unset:     $unset_both"
-          echo "both at 0: $both_off"
+          echo "podspec, unset:     $unset_both" >> "$REPORT"
+          echo "podspec, both at 0: $both_off" >> "$REPORT"
+          cat "$REPORT"
           test "$unset_both" = '$(inherited)'
           test "$both_off" = '$(inherited) NECESSARY_NO_LOCATION NECESSARY_NO_BIOMETRICS'
 
@@ -107,6 +114,7 @@ workflows:
       - name: Build iOS without code signing
         script: |
           set -e
+          REPORT="$CM_BUILD_DIR/left-out-report.txt"
           if [ -n "${NECESSARY_BACKENDS:-}" ]; then
             define="NECESSARY_BACKENDS=$NECESSARY_BACKENDS"
           elif [ -n "${NECESSARY_BACKEND_URL:-}" ]; then
@@ -116,35 +124,47 @@ workflows:
             exit 1
           fi
           cd example
-          flutter build ios --release --no-codesign --dart-define="$define"
-          if grep -q "necessary" ios/Podfile.lock 2>/dev/null; then
-            echo "necessary built with CocoaPods"
-          else
-            echo "necessary built with Swift Package Manager"
+          if ! flutter build ios --release --no-codesign --dart-define="$define" -v > "$CM_BUILD_DIR/build.log" 2>&1; then
+            tail -n 60 "$CM_BUILD_DIR/build.log"
+            exit 1
           fi
+          if grep -c "necessary" ios/Podfile.lock > /dev/null 2>&1; then built=CocoaPods; else built="Swift Package Manager"; fi
+          given=$(grep -c -e '-DNECESSARY_NO_LOCATION' -e '-D NECESSARY_NO_LOCATION' "$CM_BUILD_DIR/build.log" || true)
+          echo "necessary built with $built" >> "$REPORT"
+          echo "compiler lines given NECESSARY_NO_LOCATION: $given" >> "$REPORT"
+          tail -n 2 "$REPORT"
 
       - name: Read what the app links and names
         script: |
-          set -e
+          REPORT="$CM_BUILD_DIR/left-out-report.txt"
           APP="example/build/ios/iphoneos/Runner.app"
-          test -d "$APP" || { echo "Runner.app not found at $APP"; exit 1; }
+          test -d "$APP" || { echo "Runner.app not found at $APP" | tee -a "$REPORT"; exit 1; }
           find "$APP" -type f \( -name Runner -o -path "*.framework/*" \) ! -path "*/flutter_assets/*" > binaries.txt
           failed=0
           while IFS= read -r binary; do
-            file "$binary" | grep -q "Mach-O" || continue
+            file "$binary" | grep -c "Mach-O" > /dev/null || continue
             name="${binary#$APP/}"
-            if otool -L "$binary" | grep -q "CoreLocation"; then
-              echo "LINKS CORE LOCATION: $name"; failed=1
+            if otool -L "$binary" | grep -c "CoreLocation" > /dev/null; then
+              echo "LINKS CORE LOCATION: $name" >> "$REPORT"; failed=1
             fi
-            if strings -a "$binary" | grep -q -e "requestWhenInUseAuthorization" -e "locationManagerDidChangeAuthorization"; then
-              echo "NAMES THE LOCATION PERMISSION: $name"; failed=1
+            if strings -a "$binary" | grep -c -e "requestWhenInUseAuthorization" -e "locationManagerDidChangeAuthorization" > /dev/null; then
+              echo "NAMES THE LOCATION PERMISSION: $name" >> "$REPORT"; failed=1
             fi
-            if otool -L "$binary" | grep -q "LocalAuthentication"; then
-              echo "links LocalAuthentication: $name"
+            if otool -L "$binary" | grep -c "LocalAuthentication" > /dev/null; then
+              echo "links LocalAuthentication: $name" >> "$REPORT"
+            fi
+            if strings -a "$binary" | grep -c "NECESSARY_BIOMETRICS=0" > /dev/null; then
+              echo "built with NECESSARY_NO_BIOMETRICS: $name" >> "$REPORT"
             fi
           done < binaries.txt
-          test "$failed" = 0 && echo "No Core Location and no location permission request in the app."
-          exit "$failed"
+          if [ "$failed" = 0 ]; then
+            echo "VERDICT: PASS, no Core Location and no location permission request in the app" >> "$REPORT"
+          else
+            echo "VERDICT: FAIL, Core Location is still in the app" >> "$REPORT"
+          fi
+          gzip -kf "$CM_BUILD_DIR/build.log"
+          echo "===== left-out report ====="
+          cat "$REPORT"
 
       - name: Package Runner.app into an unsigned .ipa
         script: |
@@ -155,7 +175,14 @@ workflows:
           cd build/ipa
           zip -qry "$CM_BUILD_DIR/necessary-example-left-out-unsigned.ipa" Payload
 
+      - name: Fail unless the report says PASS
+        script: |
+          cat "$CM_BUILD_DIR/left-out-report.txt"
+          grep -c "^VERDICT: PASS" "$CM_BUILD_DIR/left-out-report.txt" > /dev/null
+
     artifacts:
+      - left-out-report.txt
+      - build.log.gz
       - necessary-example-left-out-unsigned.ipa
 
   example-ios-testflight:
