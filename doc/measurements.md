@@ -825,7 +825,9 @@ background, or before its first window — recording is not measured: it is left
 
 The last location the phone already holds — never a fresh fix, never a prompt — read once per scan, so
 that both location answers describe the same fix. Coordinates come only with the location permission,
-which your app asks for itself (your SDK's README says how).
+which your app asks for itself (your SDK's README says how). An app built without location code (the
+Flutter plugin's `NECESSARY_LOCATION=0`) answers `not_enabled` here and in `mock_location`, as an app
+that does not enable them.
 
 **When:** your backend asks for it and your app enables it — a personal measurement.
 

@@ -1,3 +1,12 @@
+## 0.1.12
+
+- iOS: two build switches leave code out of the plugin, for an app that uses neither feature.
+  `NECESSARY_LOCATION=0` leaves out Core Location: `requestLocationPermission()` answers `none`
+  without asking, and the location measurements answer `not_enabled`. With `NECESSARY_BIOMETRICS=0`
+  the plugin never asks for Face ID or Touch ID: step-up works with the passcode, the biometric factor
+  is refused with `STEPUP_NO_BIOMETRIC`, and a biometric key made by an earlier build answers
+  `STEPUP_KEY_INVALIDATED` until it is re-enrolled. The README says how to set them.
+
 ## 0.1.11
 
 - Android: `accessibility` counts a click an assistive service performs on any of your widgets, whether or

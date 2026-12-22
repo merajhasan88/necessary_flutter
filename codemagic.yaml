@@ -1,7 +1,14 @@
-# Codemagic: two iOS builds of the example app.
+# Codemagic: three iOS builds of the example app.
 #
 # example-ios-unsigned: an unsigned build, for a phone that installs unsigned
 # builds (or for you to sign).
+#
+# example-ios-left-out: the same, built with NECESSARY_LOCATION=0 and
+# NECESSARY_BIOMETRICS=0, then read: it fails if any of the app's binaries
+# links Core Location or names the location permission's request, and lists
+# what links LocalAuthentication (passcode step-up and flutter_secure_storage
+# use it). It first has CocoaPods read the podspec with the variables unset
+# and with both at 0, and fails unless each defines what it should.
 #
 # example-ios-testflight: a build signed for the App Store and uploaded to App
 # Store Connect for TestFlight's internal testers only, so it never goes to
@@ -63,6 +70,93 @@ workflows:
 
     artifacts:
       - necessary-example-unsigned.ipa
+
+  example-ios-left-out:
+    name: iOS build of the example app with location and biometrics left out
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+      groups:
+        - necessary_example
+      vars:
+        NECESSARY_LOCATION: "0"
+        NECESSARY_BIOMETRICS: "0"
+
+    scripts:
+      - name: Read the podspec with and without the variables
+        script: |
+          set -e
+          read_conditions() {
+            pod ipc spec ios/necessary.podspec | python3 -c 'import json, sys; print(json.load(sys.stdin)["pod_target_xcconfig"]["SWIFT_ACTIVE_COMPILATION_CONDITIONS"])'
+          }
+          unset_both=$(unset NECESSARY_LOCATION NECESSARY_BIOMETRICS; read_conditions)
+          both_off=$(export NECESSARY_LOCATION=0 NECESSARY_BIOMETRICS=0; read_conditions)
+          echo "unset:     $unset_both"
+          echo "both at 0: $both_off"
+          test "$unset_both" = '$(inherited)'
+          test "$both_off" = '$(inherited) NECESSARY_NO_LOCATION NECESSARY_NO_BIOMETRICS'
+
+      - name: Fetch packages
+        script: |
+          cd example && flutter pub get
+
+      - name: Build iOS without code signing
+        script: |
+          set -e
+          if [ -n "${NECESSARY_BACKENDS:-}" ]; then
+            define="NECESSARY_BACKENDS=$NECESSARY_BACKENDS"
+          elif [ -n "${NECESSARY_BACKEND_URL:-}" ]; then
+            define="NECESSARY_BACKEND_URL=$NECESSARY_BACKEND_URL"
+          else
+            echo "Set NECESSARY_BACKENDS or NECESSARY_BACKEND_URL in the group necessary_example."
+            exit 1
+          fi
+          cd example
+          flutter build ios --release --no-codesign --dart-define="$define"
+          if grep -q "necessary" ios/Podfile.lock 2>/dev/null; then
+            echo "necessary built with CocoaPods"
+          else
+            echo "necessary built with Swift Package Manager"
+          fi
+
+      - name: Read what the app links and names
+        script: |
+          set -e
+          APP="example/build/ios/iphoneos/Runner.app"
+          test -d "$APP" || { echo "Runner.app not found at $APP"; exit 1; }
+          find "$APP" -type f \( -name Runner -o -path "*.framework/*" \) ! -path "*/flutter_assets/*" > binaries.txt
+          failed=0
+          while IFS= read -r binary; do
+            file "$binary" | grep -q "Mach-O" || continue
+            name="${binary#$APP/}"
+            if otool -L "$binary" | grep -q "CoreLocation"; then
+              echo "LINKS CORE LOCATION: $name"; failed=1
+            fi
+            if strings -a "$binary" | grep -q -e "requestWhenInUseAuthorization" -e "locationManagerDidChangeAuthorization"; then
+              echo "NAMES THE LOCATION PERMISSION: $name"; failed=1
+            fi
+            if otool -L "$binary" | grep -q "LocalAuthentication"; then
+              echo "links LocalAuthentication: $name"
+            fi
+          done < binaries.txt
+          test "$failed" = 0 && echo "No Core Location and no location permission request in the app."
+          exit "$failed"
+
+      - name: Package Runner.app into an unsigned .ipa
+        script: |
+          set -e
+          cd example
+          rm -rf build/ipa && mkdir -p build/ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ipa/Payload/
+          cd build/ipa
+          zip -qry "$CM_BUILD_DIR/necessary-example-left-out-unsigned.ipa" Payload
+
+    artifacts:
+      - necessary-example-left-out-unsigned.ipa
 
   example-ios-testflight:
     name: iOS TestFlight build of the example app (internal testers only)

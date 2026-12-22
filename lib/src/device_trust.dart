@@ -827,7 +827,8 @@ class DeviceTrust {
 
   /// Asks the person for the location permission, for the location
   /// measurements: from a button on the app's own screen, since a scan never
-  /// asks. Answers `precise`, `approximate` or `none`.
+  /// asks. Answers `precise`, `approximate` or `none`; `none` without
+  /// asking on iOS when the app is built with `NECESSARY_LOCATION=0`.
   Future<String> requestLocationPermission() =>
       _collector.requestLocationPermission();
 

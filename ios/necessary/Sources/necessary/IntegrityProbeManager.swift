@@ -1,6 +1,8 @@
 import Foundation
 import CFNetwork
+#if !NECESSARY_NO_LOCATION
 import CoreLocation
+#endif
 import CryptoKit
 import MachO
 import Security
@@ -153,12 +155,20 @@ final class IntegrityProbeManager {
                 : ["status": "not_enabled"]
         case "screen_capture":
             return enabledMeasurements.contains(name) ? probeScreenCapture() : ["status": "not_enabled"]
+        #if NECESSARY_NO_LOCATION
+        case "location", "mock_location":
+            // Built with NECESSARY_LOCATION=0: the app's build leaves location
+            // out, so it answers as an app that does not enable it. An update
+            // that does so is the app's choice, not lost coverage.
+            return ["status": "not_enabled"]
+        #else
         case "location":
             return enabledMeasurements.contains(name)
                 ? ProbeReads.location(location.value) : ["status": "not_enabled"]
         case "mock_location":
             return enabledMeasurements.contains(name)
                 ? ProbeReads.mockLocation(location.value) : ["status": "not_enabled"]
+        #endif
         default:
             return [
                 "status": "unsupported",
@@ -211,6 +221,12 @@ final class IntegrityProbeManager {
         }
     }
 
+    #if NECESSARY_NO_LOCATION
+    /// Never called: no location measurement is read in this build.
+    private func lastLocation() -> ProbeReads.LocationRead {
+        return ProbeReads.read(permission: "none", fix: nil, now: Date())
+    }
+    #else
     private func locationPermission(_ manager: CLLocationManager) -> String {
         let status: CLAuthorizationStatus
         if #available(iOS 14.0, *) {
@@ -254,6 +270,7 @@ final class IntegrityProbeManager {
             producedByAccessory: accessory
         )
     }
+    #endif
 
     /// Whether a VPN or an HTTP proxy is in use. iOS gives other apps no VPN
     /// API, so a VPN is inferred from the interfaces the system proxy settings

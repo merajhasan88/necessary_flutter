@@ -32,7 +32,7 @@ needs Flutter 3.47.
 
 ```yaml
 dependencies:
-  necessary: ^0.1.11
+  necessary: ^0.1.12
 ```
 
 The plugin declares what its own features need. Your app adds only what you choose to use:
@@ -41,6 +41,19 @@ The plugin declares what its own features need. Your app adds only what you choo
   precise location) in your manifest; on iOS `NSLocationWhenInUseUsageDescription` in `Info.plist`.
   The plugin never asks by itself: call `trust.requestLocationPermission()` from your own screen.
 - **Biometric step-up on iOS**: `NSFaceIDUsageDescription` in `Info.plist`.
+
+On iOS an app that uses neither can leave their code out of the plugin. Set the variables wherever
+the app is built (your shell, your CI's environment), then run `flutter clean`; with CocoaPods, also
+delete `ios/Pods`. Run `flutter clean` again whenever a value changes. Only `0` leaves code out.
+
+- `NECESSARY_LOCATION=0`: no Core Location in the plugin, so nothing in it refers to the location
+  permission. `requestLocationPermission()` answers `none` without asking, and `location` and
+  `mock_location` answer `not_enabled`, as for an app that does not enable them.
+- `NECESSARY_BIOMETRICS=0`: the plugin never asks for Face ID or Touch ID. Step-up with the passcode
+  works as before, and still uses Apple's LocalAuthentication framework, which the plugin's storage,
+  `flutter_secure_storage`, links as well. The biometric factor is refused with `STEPUP_NO_BIOMETRIC`;
+  a biometric key made by an earlier build answers `STEPUP_KEY_INVALIDATED` until
+  `reenrolStepUp()` replaces it with a passcode key.
 
 ## Start
 

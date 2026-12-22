@@ -1,4 +1,6 @@
+#if !NECESSARY_NO_LOCATION
 import CoreLocation
+#endif
 import Flutter
 import UIKit
 
@@ -6,7 +8,7 @@ import UIKit
 /// integrity collector and screen protection, each on its method channel.
 /// Keychain, Secure Enclave and collection work runs off the platform thread;
 /// every result is delivered back on the main thread.
-public class NecessaryPlugin: NSObject, FlutterPlugin, CLLocationManagerDelegate {
+public class NecessaryPlugin: NSObject, FlutterPlugin {
     /// The same names on both platforms: the Dart side is platform-agnostic.
     private static let keyChannelName = "necessary/installation_key_v2"
     private static let integrityChannelName = "necessary/integrity_v1"
@@ -16,10 +18,12 @@ public class NecessaryPlugin: NSObject, FlutterPlugin, CLLocationManagerDelegate
     private let installationKeys: InstallationKeyManager
     private let stepUpKeys: StepUpKeyManager
     private let integrityProbes = IntegrityProbeManager()
+    #if !NECESSARY_NO_LOCATION
     /// The app's own request for the location permission,
     /// answered when the person chooses; a scan never asks.
     private var locationManager: CLLocationManager?
     private var pendingLocationResult: FlutterResult?
+    #endif
     /// While the app PIN is typed: iOS lets no app block
     /// screenshots, so the windows the person sees are covered whenever the
     /// screen is recorded, mirrored or sent to AirPlay.
@@ -208,6 +212,12 @@ public class NecessaryPlugin: NSObject, FlutterPlugin, CLLocationManagerDelegate
         }
     }
 
+    #if NECESSARY_NO_LOCATION
+    /// Built with NECESSARY_LOCATION=0: no location code, so nothing to ask.
+    private func requestLocationPermission(_ result: @escaping FlutterResult) {
+        result("none")
+    }
+    #else
     private func locationState(_ manager: CLLocationManager) -> String {
         switch manager.authorizationStatus {
         case .authorizedWhenInUse, .authorizedAlways:
@@ -232,12 +242,7 @@ public class NecessaryPlugin: NSObject, FlutterPlugin, CLLocationManagerDelegate
         manager.requestWhenInUseAuthorization()
     }
 
-    public func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let state = locationState(manager)
-        guard state != "undetermined", let pending = pendingLocationResult else { return }
-        pendingLocationResult = nil
-        pending(state)
-    }
+    #endif
 
     private func runOffPlatformThread(_ result: @escaping FlutterResult,
                                       _ operation: @escaping () throws -> Any) {
@@ -258,3 +263,14 @@ public class NecessaryPlugin: NSObject, FlutterPlugin, CLLocationManagerDelegate
         }
     }
 }
+
+#if !NECESSARY_NO_LOCATION
+extension NecessaryPlugin: CLLocationManagerDelegate {
+    public func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let state = locationState(manager)
+        guard state != "undetermined", let pending = pendingLocationResult else { return }
+        pendingLocationResult = nil
+        pending(state)
+    }
+}
+#endif

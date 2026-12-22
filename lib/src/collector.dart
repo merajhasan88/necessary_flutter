@@ -74,7 +74,8 @@ class NativeIntegrityCollector {
 
   /// Asks the person for the OS location permission and
   /// returns what the app now holds: precise, approximate or none. Only the
-  /// app asks, from its own screen; a scan never prompts.
+  /// app asks, from its own screen; a scan never prompts. On iOS, in a
+  /// build with `NECESSARY_LOCATION=0`, it answers none without asking.
   Future<String> requestLocationPermission() async {
     try {
       return await _channel.invokeMethod<String>('requestLocationPermission') ??

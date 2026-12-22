@@ -365,6 +365,14 @@ final class StepUpKeyManager {
             )
         }
 
+        #if NECESSARY_NO_BIOMETRICS
+        if factor == "biometric" {
+            throw Self.biometricsLeftOut
+        }
+        if storedFactor() == "biometric" {
+            throw Self.biometricKeyLeftOut
+        }
+        #endif
         var created = false
         var key = try loadKey(context: nil)
         if key != nil && !devicePasscodeSet() {
@@ -430,6 +438,11 @@ final class StepUpKeyManager {
             )
         }
 
+        #if NECESSARY_NO_BIOMETRICS
+        if storedFactor() == "biometric" {
+            throw Self.biometricKeyLeftOut
+        }
+        #endif
         // A fresh context per signature: an already-evaluated context would be
         // reused silently, and per-use is the whole point.
         let context = LAContext()
@@ -521,12 +534,34 @@ final class StepUpKeyManager {
 
     // MARK: - Key material
 
+    #if NECESSARY_NO_BIOMETRICS
+    /// Built with NECESSARY_BIOMETRICS=0: no Face ID or Touch ID, ever asked
+    /// for; passcode step-up is as it is in every build.
+    private static let biometricsLeftOut = InstallationKeyFailure(
+        code: "STEPUP_NO_BIOMETRIC",
+        message: "This build leaves biometric step-up out (NECESSARY_BIOMETRICS=0): use the passcode."
+    )
+
+    /// A biometric key made by an earlier build, which this one can never
+    /// use: a re-enrolment replaces it with a passcode key. Kept until then.
+    private static let biometricKeyLeftOut = InstallationKeyFailure(
+        code: "STEPUP_KEY_INVALIDATED",
+        message: "The step-up key needs Face ID or Touch ID, which this build leaves out "
+            + "(NECESSARY_BIOMETRICS=0). Re-enrol step-up with the passcode."
+    )
+    #endif
+
     private func requireFactorAvailable(_ factor: String) throws {
         let context = LAContext()
         var policyError: NSError?
+        #if NECESSARY_NO_BIOMETRICS
+        guard factor != "biometric" else { throw Self.biometricsLeftOut }
+        let policy: LAPolicy = .deviceOwnerAuthentication
+        #else
         let policy: LAPolicy = factor == "biometric"
             ? .deviceOwnerAuthenticationWithBiometrics
             : .deviceOwnerAuthentication
+        #endif
         if !context.canEvaluatePolicy(policy, error: &policyError) {
             throw InstallationKeyFailure(
                 code: factor == "biometric" ? "STEPUP_NO_BIOMETRIC" : "STEPUP_NO_DEVICE_CREDENTIAL",
@@ -538,9 +573,14 @@ final class StepUpKeyManager {
     }
 
     private func generateKey(factor: String) throws -> SecKey {
+        #if NECESSARY_NO_BIOMETRICS
+        guard factor != "biometric" else { throw Self.biometricsLeftOut }
+        let flags: SecAccessControlCreateFlags = [.privateKeyUsage, .devicePasscode]
+        #else
         let flags: SecAccessControlCreateFlags = factor == "biometric"
             ? [.privateKeyUsage, .biometryCurrentSet]
             : [.privateKeyUsage, .devicePasscode]
+        #endif
         var accessError: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(
             kCFAllocatorDefault,
